@@ -1,0 +1,6 @@
+[package]
+name = "ydf"
+gc = "auto"
+
+[bin]
+ydf = "src/main.y"
