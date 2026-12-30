@@ -1,13 +1,14 @@
 import std.test;
 import std.fs;
-import std.io;
 import storage from "./src/storage.y";
+import smart from "./src/smart.y";
+import std.json;
 import usage from "./src/usage.y";
 import display from "./src/display.y";
 
 let t = storage.topology();
 for name in ["nvme0n1", "nvme1n1", "nvme2n1", "nvme3n1"] {
-    t.disks += { name: name, model: "SSD", size: 2199023255552 };
+    t.disks += { name: name, model: "SSD", size: 2199023255552, health: none };
     for p in ["p1", "p2", "p4"] {
         let node = name + p;
         t.sources["/dev/" + node] = node;
@@ -95,6 +96,20 @@ let private = storage.volumes(t, "1 0 0:90 / /mnt rw - fuse.rclone :drive,token=
 test.ck_eq("no source saved as a device", len(private[0].members), 0);
 test.ck("redact inline options", !display.render(style, [], private).contains("secret"), "");
 
+test.group("SSD endurance");
+def counters(text: str) -> storage.Health {
+    if let { value: doc } = json.parse(text) { return smart.attributes(doc); };
+    test.ck("valid SMART fixture", false, text);
+    { life: none, written_tb: none }
+};
+t.disks[0].health = some(counters("{\"nvme_smart_health_information_log\":{\"percentage_used\":7,\"data_units_written\":25000000}}"));
+t.disks[1].health = some(counters("{\"nvme_smart_health_information_log\":{\"percentage_used\":110}}"));
+t.disks[2].health = some(counters("{\"ata_smart_attributes\":{\"table\":[{\"name\":\"SSD_Life_Left\",\"value\":80},{\"name\":\"Total_LBAs_Written\",\"raw\":{\"value\":1953125000}}]}}"));
+let health = display.render(style, t.disks, vs);
+test.ck("NVMe decimal TB", health.contains("93% life left  12.80 TB written"), "");
+test.ck("exceeded endurance, missing writes", health.contains("0% life left  ? TB written"), "");
+test.ck("ATA normalized life and LBA count", health.contains("80% life left  1.00 TB written"), "");
+
 test.group("Terminal safety and layout");
 test.ck_str("controls, bidi and invalid UTF-8", display.clean("a\\b\x1b[2J\n\xc2\x9b\xe2\x80\xae\xff"), "a\\b?[2J????");
 test.ck_str("non-ASCII paths", display.clean("/写真/été"), "/写真/été");
@@ -109,7 +124,9 @@ for width in [32, 44, 68, 78, 80, 90, 100, 120] {
 };
 
 test.group("Read-only mount verification");
-let live = io.text_option(fs.read_text("/proc/self/mountinfo", 8388608))!;
+let live = "";
+if let { value: text } = fs.read_text("/proc/self/mountinfo", 8388608) { live = text; }
+else { eprintln("cannot read mountinfo"); exit(1); };
 let id = 0;
 for line in live.lines() {
     let fields = line.split(" ");

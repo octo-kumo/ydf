@@ -1,10 +1,10 @@
 // Kernel block names are the keys throughout. Only names obtained by
 // enumerating sysfs ever become part of a sysfs path.
 import std.fs;
-import std.io;
 import std.sort;
 
-type Disk = { name: str, model: str, size: long };
+type Health = { life: long?, written_tb: float? };
+type Disk = { name: str, model: str, size: long, health: Health? };
 type Mount = { id: long, path: str };
 type Usage = { total: long, used: long, avail: long };
 type Reading = { usage: Usage?, reason: str };
@@ -22,12 +22,12 @@ def topology() -> Topology {
 };
 
 def attr(path: str) -> str {
-    if let some(value) = io.text_option(fs.read_text(path, 4096)) { return value.trim(); };
+    if let { value: text } = fs.read_text(path, 4096) { return text.trim(); };
     ""
 };
 
 def children(path: str) -> [str] {
-    if let some(items) = io.strings_option(fs.list_dir(path)) { return items; };
+    if let { value: items } = fs.list_dir(path) { return items; };
     []
 };
 
@@ -58,9 +58,10 @@ def register(t: Topology, name: str, path: str, parents: [str]) {
 
 def discover() -> Topology? {
     let t = topology();
-    let names = io.strings_option(fs.list_dir("/sys/block"));
-    if (names == none) { return none; };
-    for name in names! {
+    let names: [str] = [];
+    if let { value: items } = fs.list_dir("/sys/block") { names = items; }
+    else { return none; };
+    for name in names {
         let path = "/sys/block/" + name;
         let parents = children(path + "/slaves");
         if (len(parents) == 0) {
@@ -71,7 +72,11 @@ def discover() -> Topology? {
             };
             let model = attr(path + "/device/model");
             if (model == "") { model = attr(path + "/device/name"); };
-            t.disks += { name: name, model: model, size: sectors! * 512 };
+            let disk: Disk = { name: name, model: model, size: sectors! * 512, health: none };
+            if (name.starts_with("nvme") || (name.starts_with("sd") && attr(path + "/queue/rotational") == "0")) {
+                disk.health = some({ life: none, written_tb: none });
+            };
+            t.disks += disk;
         } else if (name.starts_with("dm-")) {
             let alias = attr(path + "/dm/name");
             if (alias != "") { t.sources["/dev/mapper/" + alias] = name; };
@@ -172,4 +177,4 @@ def volumes(t: Topology, info: str, local_only: bool = false) -> [Volume] {
     })
 };
 
-export { Disk, Mount, Usage, Reading, Volume, Topology, topology, discover, volumes };
+export { Disk, Health, Mount, Usage, Reading, Volume, Topology, topology, discover, volumes };

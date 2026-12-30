@@ -1,13 +1,12 @@
 import std.fs;
 import std.io;
-import std.linux;
 import storage;
 
 def space(unit: long, blocks: long, free: long, avail: long) -> storage.Usage? {
     if (blocks == 0) { return none; };
     match fs.space_from_blocks(unit, blocks, free, avail) {
-        fs.SpaceInfo info => some(info.value),
-        io.Err => none
+        { value: info } => some(info),
+        { error: _ } => none
     }
 };
 
@@ -20,16 +19,16 @@ def describe(e: io.Error) -> str {
 };
 
 def measure(file: fs.File, id: long) -> storage.Reading {
-    match linux.mount_id(file) {
-        io.Err e => { return { usage: none, reason: describe(e.error) }; },
-        io.Count m => {
-            if (m.value != id) { return { usage: none, reason: "mount ID mismatch" }; };
+    match file.mount_id() {
+        { error: e } => { return { usage: none, reason: describe(e) }; },
+        { value: actual } => {
+            if (actual != id) { return { usage: none, reason: "mount ID mismatch" }; };
         }
     };
-    match fs.space(file) {
-        io.Err e => { return { usage: none, reason: describe(e.error) }; },
-        fs.SpaceInfo info => {
-            if (info.value.total > 0) { return { usage: some(info.value), reason: "" }; };
+    match file.space() {
+        { error: e } => { return { usage: none, reason: describe(e) }; },
+        { value: info } => {
+            if (info.total > 0) { return { usage: some(info), reason: "" }; };
         }
     };
     { usage: none, reason: "empty space counters" }
@@ -38,11 +37,11 @@ def measure(file: fs.File, id: long) -> storage.Reading {
 def probe(mounts: [storage.Mount]) -> storage.Reading {
     let result: storage.Reading = { usage: none, reason: "usage unavailable" };
     for m in mounts {
-        match linux.open_path(m.path) {
-            io.Err e => { result.reason = describe(e.error); },
-            fs.Opened f => {
-                result = measure(f.value, m.id);
-                if let some(err) = fs.close(f.value) {
+        match fs.open_path(m.path) {
+            { error: e } => { result.reason = describe(e); },
+            { value: f } => {
+                result = measure(f, m.id);
+                if let { error: err } = f.close() {
                     result = { usage: none, reason: describe(err) };
                 };
                 if (result.usage != none) { return result; };

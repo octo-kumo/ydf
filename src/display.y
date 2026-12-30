@@ -129,6 +129,19 @@ def render(s: Style, disks: [storage.Disk], volumes: [storage.Volume]) -> str {
         let capacity = size(d.size);
         let header = paint(s, "1;36", name) + "  " + paint(s, "1", capacity.pad_left(8));
         let room = s.width - tui.cell_width(name) - 12;
+        let health = "";
+        if let some(h) = d.health {
+            let life = if let some(p) = h.life { p as str + "%" } else { "?" };
+            let writes = if let some(tb) = h.written_tb { f"{tb:.2f}" } else { "?" };
+            health = life + " life left  " + writes + " TB written";
+            if (len(health) + 2 > room) {
+                health = "\n  " + life + " life left" +
+                    (if (len(health) + 2 > s.width) { "\n  " } else { "  " }) + writes + " TB written";
+            } else {
+                room -= len(health) + 2;
+                health = "  " + health;
+            };
+        };
         if (room > 3 && d.model != "") {
             let model = clean(d.model);
             if (tui.cell_width(model) > room) {
@@ -137,7 +150,7 @@ def render(s: Style, disks: [storage.Disk], volumes: [storage.Volume]) -> str {
             header += "  " + paint(s, "2", model);
         };
         if (len(lines) > 0) { lines += ""; };
-        lines += header;
+        lines += header + health;
         let mounted = false;
         let shared = false;
         for v in volumes {
