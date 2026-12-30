@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install packaging tools and verified Y compiler
+        run: |
+          sudo apt-get update && sudo apt-get install -y rpm
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/octo-kumo/ycc/releases/download/v0.1.20/ycc -o ycc
+          echo 'b572e338f33406deffc2389ccbb4f3deb40189466454d9521343cdd1f0887a83  ycc' | sha256sum -c -
+          chmod +x ycc
+      - run: make YCC="$RUNNER_TEMP/ycc" test
+      - name: Package the tested commit
+        run: |
+          version=0.0.0
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            version=${GITHUB_REF_NAME#v}
+          fi
+          mkdir dist
+          git archive --prefix="ydf-$version/" -o "$RUNNER_TEMP/ydf-$version.tar.gz" "$GITHUB_SHA"
+          sed "s/@VERSION@/$version/" packaging/ydf.spec.in > "$RUNNER_TEMP/ydf.spec"
+          rpmbuild -bs --define "_sourcedir $RUNNER_TEMP" --define "_srcrpmdir $PWD/dist" "$RUNNER_TEMP/ydf.spec"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: ydf-release
+          path: |
+            dist/*.src.rpm
+            build/ydf
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ydf-release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/ydf dist/*.src.rpm \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+  copr:
+    needs: release
+    runs-on: ubuntu-latest
+    container: fedora:44
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ydf-release
+      - run: dnf -y install copr-cli
+      - name: Build the released SRPM in COPR
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: |
+          if [ -z "$COPR_CONFIG" ]; then
+            echo "::notice::COPR_CONFIG not set; submit the release SRPM manually."
+            exit 0
+          fi
+          umask 077
+          mkdir -p "$HOME/.config"
+          printf '%s\n' "$COPR_CONFIG" > "$HOME/.config/copr"
+          unset COPR_CONFIG
+          copr-cli build yun-z/yun dist/*.src.rpm
